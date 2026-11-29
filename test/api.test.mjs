@@ -37,7 +37,19 @@ test("Swagger, health and OpenAPI resolve for the same host",async()=>{
   assert.equal(health.status,200);
   const doc=await nativeFetch(url("/docs/"));
   assert.equal(doc.status,200);
-  assert.match(await doc.text(),/swagger-ui-bundle/);
+  const html=await doc.text();
+  assert.match(html,/\/docs\/assets\/swagger-ui-bundle\.js/);
+  assert.doesNotMatch(html,/cdn\.jsdelivr\.net/);
+  for (const [asset,contentType] of [
+    ["/docs/assets/swagger-ui.css","text/css"],
+    ["/docs/assets/swagger-ui-bundle.js","javascript"],
+    ["/docs/assets/swagger-ui-standalone-preset.js","javascript"]
+  ]) {
+    const response=await nativeFetch(url(asset));
+    assert.equal(response.status,200,asset);
+    assert.match(response.headers.get("content-type")||"",new RegExp(contentType),asset);
+    assert.ok((await response.text()).length>1000,asset);
+  }
 });
 test("combined API keeps currencies when all gold sources fail",async()=>{
   globalThis.fetch=mocked();

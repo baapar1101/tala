@@ -3,6 +3,7 @@ import cors from "cors";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import * as cheerio from "cheerio";
+import swaggerUi from "swagger-ui-express";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -785,18 +786,20 @@ app.get("/AGENTS.md", (req, res) => {
   res.type("text/markdown; charset=utf-8").send(fs.readFileSync(agentsPath, "utf8"));
 });
 
-// Render Swagger UI as a standalone document. Vercel's catch-all rewrite
-// can serve /docs HTML for swagger-ui.css, causing a blank page.
+// Serve Swagger assets from our own API host. External CDNs are unreachable on
+// some networks, and /docs/ must never return HTML for CSS/JS requests.
+app.use("/docs/assets", swaggerUi.serve);
+// Explicit /docs routes preserve correct routing under Vercel catch-all rewrites.
 app.get(["/docs", "/docs/"], (req, res) => {
   res.type("html").send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shoogle Price API Docs</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.31.2/swagger-ui.css">
+<link rel="stylesheet" href="/docs/assets/swagger-ui.css">
 <style>body{margin:0;background:#f8fafc}#swagger-ui{min-height:100vh}</style>
 </head><body><div id="swagger-ui"></div>
-<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.31.2/swagger-ui-bundle.js"><\/script>
-<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.31.2/swagger-ui-standalone-preset.js"><\/script>
+<script src="/docs/assets/swagger-ui-bundle.js"><\/script>
+<script src="/docs/assets/swagger-ui-standalone-preset.js"><\/script>
 <script>window.addEventListener("load",function(){window.ui=SwaggerUIBundle({url:"/openapi.json",dom_id:"#swagger-ui",deepLinking:true,presets:[SwaggerUIBundle.presets.apis,SwaggerUIStandalonePreset],layout:"StandaloneLayout",displayRequestDuration:true});});<\/script>
 </body></html>`);
 });
