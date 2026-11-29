@@ -471,11 +471,11 @@
         "tags": [
           "System"
         ],
-        "summary": "Open interactive Swagger UI",
+        "summary": "Open self-contained OpenAPI API Explorer",
         "operationId": "getSwaggerDocs",
         "responses": {
           "200": {
-            "description": "Swagger UI documentation page",
+            "description": "Self-contained interactive API Explorer powered by live OpenAPI schema, no external CDN assets",
             "content": {
               "text/html": {
                 "schema": {

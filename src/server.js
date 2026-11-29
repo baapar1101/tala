@@ -3,7 +3,6 @@ import cors from "cors";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import * as cheerio from "cheerio";
-import swaggerUi from "swagger-ui-express";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -786,22 +785,109 @@ app.get("/AGENTS.md", (req, res) => {
   res.type("text/markdown; charset=utf-8").send(fs.readFileSync(agentsPath, "utf8"));
 });
 
-// Serve Swagger assets from our own API host. External CDNs are unreachable on
-// some networks, and /docs/ must never return HTML for CSS/JS requests.
-app.use("/docs/assets", swaggerUi.serve);
-// Explicit /docs routes preserve correct routing under Vercel catch-all rewrites.
+// Self-contained OpenAPI explorer. No CDN or static assets required on serverless.
 app.get(["/docs", "/docs/"], (req, res) => {
-  res.type("html").send(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Shoogle Price API Docs</title>
-<link rel="stylesheet" href="/docs/assets/swagger-ui.css">
-<style>body{margin:0;background:#f8fafc}#swagger-ui{min-height:100vh}</style>
-</head><body><div id="swagger-ui"></div>
-<script src="/docs/assets/swagger-ui-bundle.js"><\/script>
-<script src="/docs/assets/swagger-ui-standalone-preset.js"><\/script>
-<script>window.addEventListener("load",function(){window.ui=SwaggerUIBundle({url:"/openapi.json",dom_id:"#swagger-ui",deepLinking:true,presets:[SwaggerUIBundle.presets.apis,SwaggerUIStandalonePreset],layout:"StandaloneLayout",displayRequestDuration:true});});<\/script>
-</body></html>`);
+  res.type("html").send(String.raw`<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shoogle | API Explorer</title>
+<style>
+:root{color-scheme:dark;--bg:#080b11;--panel:#111722;--line:#293343;--text:#edf2fc;--muted:#a2aec3;--accent:#5b83ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.7 system-ui,Tahoma,sans-serif}
+header{border-bottom:1px solid var(--line);padding:24px max(24px,calc((100vw - 1160px)/2))}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:17px}p,small{color:var(--muted)}
+main{max-width:1160px;margin:auto;padding:24px;display:grid;grid-template-columns:350px 1fr;gap:18px}
+section,aside{border:1px solid var(--line);padding:20px;background:var(--panel);min-width:0}
+label{display:block;font-size:12px;margin-top:12px;color:var(--muted)}
+input,select,button{font:inherit;border-radius:4px}input,select{background:#0a0e16;color:var(--text);border:1px solid #39485e;padding:11px;width:100%}
+button{background:var(--accent);border:0;color:#fff;padding:11px 18px;cursor:pointer;margin-top:18px}
+button:disabled{opacity:.6}a{color:#98b4ff}
+pre{background:#080c13;border:1px solid var(--line);padding:15px;overflow:auto;white-space:pre-wrap;word-break:break-word;direction:ltr;text-align:left;max-height:560px;font-size:12px}
+code,.ltr{direction:ltr;text-align:left} .muted{color:var(--muted)} .summary{font-size:12px;color:#b0b9cb;margin-top:10px}
+#status{color:#acb9cd;min-height:26px;margin-top:12px}
+@media(max-width:810px){main{display:block}aside{margin-bottom:16px}header{padding:22px}main{padding:16px}section,aside{padding:16px}}
+</style></head><body>
+<header><h1>SHOOGLE · API Explorer</h1><p>مستندات زندهٔ OpenAPI 3.1؛ بدون وابستگی به CDN خارجی</p>
+<a href="/openapi.json">مشاهده OpenAPI JSON</a> · <a href="/AGENTS.md">راهنمای Agent</a> · <a href="/health">وضعیت سرویس</a></header>
+<main>
+<aside><h2>انتخاب endpoint</h2><label for="search">جستجو</label><input id="search" placeholder="prices, gold, history ...">
+<label for="endpoint">عملیات API</label><select id="endpoint" class="ltr" size="13"></select>
+<p id="description" class="summary"></p></aside>
+<section><h2>آزمایش API</h2>
+<div class="muted">تمام درخواست‌ها به همین دامنه ارسال می‌شوند.</div>
+<div id="parameters"></div><label for="api-key">API Key (در صورت نیاز)</label><input id="api-key" type="password" autocomplete="off" placeholder="x-api-key">
+<button id="send" type="button">ارسال درخواست GET</button>
+<div id="status" role="status">در حال دریافت تعریف API...</div>
+<pre id="response" aria-live="polite">—</pre></section></main>
+<script>
+(function(){
+"use strict";
+const el=id=>document.getElementById(id);
+let spec=null,operations=[];
+function picked(){return operations.find(x=>x.id===el("endpoint").value)}
+function renderList(){
+ const q=el("search").value.trim().toLowerCase();
+ const list=operations.filter(x=>(x.method+" "+x.path+" "+x.summary).toLowerCase().includes(q));
+ const previous=el("endpoint").value;
+ el("endpoint").replaceChildren();
+ for(const op of list){
+  const option=document.createElement("option");option.value=op.id;
+  option.textContent=op.method.toUpperCase()+"  "+op.path;el("endpoint").appendChild(option);
+ }
+ if(list.some(x=>x.id===previous))el("endpoint").value=previous;
+ renderFields();
+}
+function renderFields(){
+ const op=picked(),box=el("parameters");box.replaceChildren();
+ el("description").textContent=op?op.summary:"هیچ عملیاتی پیدا نشد";
+ if(!op)return;
+ const params=[...(op.details.parameters||[])];
+ for(const match of op.path.matchAll(/\{([^}]+)\}/g)){
+  if(!params.some(p=>p.in==="path"&&p.name===match[1]))params.push({in:"path",name:match[1],required:true});
+ }
+ for(const param of params.filter(p=>p.in==="path"||p.in==="query")){
+  const label=document.createElement("label");
+  label.textContent=(param.in==="path"?"مسیر: ":"پارامتر: ")+param.name+(param.required?" *":"");
+  const input=document.createElement("input");input.dir="ltr";input.dataset.param=param.name;input.dataset.where=param.in;
+  input.placeholder=String(param.example??param.schema?.default??"");
+  box.append(label,input);
+ }
+}
+async function send(){
+ const op=picked();if(!op)return;
+ let path=op.path;
+ for(const input of el("parameters").querySelectorAll("input[data-where=path]")){
+  if(!input.value.trim()){el("status").textContent="پارامتر "+input.dataset.param+" الزامی است";return;}
+  path=path.replace("{"+input.dataset.param+"}",encodeURIComponent(input.value.trim()));
+ }
+ const uri=new URL(path,location.origin);
+ for(const input of el("parameters").querySelectorAll("input[data-where=query]")){
+  if(input.value.trim())uri.searchParams.set(input.dataset.param,input.value.trim());
+ }
+ const headers={accept:"application/json"};if(el("api-key").value)headers["x-api-key"]=el("api-key").value;
+ el("send").disabled=true;el("status").textContent="در حال ارسال...";el("response").textContent="—";
+ try{
+  const resp=await fetch(uri,{headers,cache:"no-store"});
+  const body=await resp.text();
+  el("status").textContent="HTTP "+resp.status+" · "+uri.pathname+uri.search;
+  try{el("response").textContent=JSON.stringify(JSON.parse(body),null,2);}catch{el("response").textContent=body;}
+ }catch(error){el("status").textContent="خطای شبکه: "+error.message;}
+ finally{el("send").disabled=false;}
+}
+el("search").addEventListener("input",renderList);
+el("endpoint").addEventListener("change",renderFields);
+el("send").addEventListener("click",send);
+fetch("/openapi.json",{cache:"no-store"}).then(r=>{if(!r.ok)throw Error("HTTP "+r.status);return r.json()}).then(data=>{
+ spec=data;
+ for(const [path,item] of Object.entries(spec.paths||{})){
+  for(const [method,details] of Object.entries(item)){
+   if(["get","post","put","patch","delete"].includes(method))operations.push({id:method+" "+path,path,method,details,summary:details.summary||""});
+  }
+ }
+ operations.sort((a,b)=>a.path.localeCompare(b.path));
+ renderList();el("status").textContent=operations.length+" عملیات آمادهٔ آزمایش است";
+}).catch(error=>{el("status").textContent="بارگذاری OpenAPI ناموفق بود: "+error.message});
+})();
+</script></body></html>`);
 });
 
 app.get("/api/v1/currencies", async (req, res) => {
