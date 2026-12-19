@@ -232,3 +232,10 @@ Do not point `price.shoogle.ir` to Vercel or configure it as a Vercel project do
 - Backend uses https://mark-price.vercel.app on the existing Vercel project. The private server https://price.shoogle.ir is independent.
 - History archive: .github/workflows/market-history.yml collects real observations hourly from /api/v1/gold and /api/v1/crypto APIs and commits only to the isolated market-history branch. Check the Actions run for success; failures do not erase existing snapshots.
 - Tests: npm install && npm test or the Test Shoogle GitHub Actions workflow. The OpenAPI docs use relative / for Try it out on whichever host serves them.
+
+## Performance and troubleshooting
+
+- Production price API on Vercel has concurrency for fiat sources, a bounded primary provider timeout, stale in-memory cache with 5-minute grace, and public response CDN caching for 30 seconds.
+- Responses include the `Server-Timing` header for measuring API execution. Network latency and instance cold starts can still add time. Compare cache HIT/MISS/STALE fields in JSON for per-instance behavior.
+- The GitHub Pages dashboard renders each market category as soon as it arrives and displays a clearly labeled last-saved snapshot while refreshing. The backup Vercel domain is used if the primary host times out. Historical chart requests have a longer timeout.
+- Override backend defaults via `CACHE_TTL_SECONDS`, `CACHE_STALE_SECONDS`, or `PRIMARY_TIMEOUT_MS` if the price source changes. Keep the personal server at `price.shoogle.ir` operationally separate.

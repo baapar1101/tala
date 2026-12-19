@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Shoogle Price API",
-    "version": "1.2.2",
-    "description": "Shoogle JSON API for Iranian fiat currency, cryptocurrency, physical gold and coin spot prices, with source-attributed historical charts, verified fallbacks, and API documentation. Spot quotes have verified fallback providers, and combined prices support partial results when one category is unavailable."
+    "version": "1.2.3",
+    "description": "Shoogle JSON API for Iranian fiat currency, cryptocurrency, physical gold and coin spot prices, with source-attributed historical charts, verified fallbacks, and API documentation. Spot quotes have verified fallback providers, and combined prices support partial results when one category is unavailable. Public market endpoints provide a short shared-CDN cache (30 seconds), background stale-cache refreshing on warm instances, and Server-Timing application duration; upstream provider timeouts are bounded."
   },
   "servers": [
     {

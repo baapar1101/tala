@@ -13,6 +13,8 @@ const __dirname = path.dirname(__filename);
 const HOST = process.env.HOST || "0.0.0.0";
 const PORT = Number(process.env.PORT || 2265);
 const CACHE_TTL_SECONDS = Math.max(10, Number(process.env.CACHE_TTL_SECONDS || 60));
+const CACHE_STALE_SECONDS = Math.max(60, Number(process.env.CACHE_STALE_SECONDS || 300));
+const PRIMARY_TIMEOUT_MS = Math.max(500, Number(process.env.PRIMARY_TIMEOUT_MS || 2200));
 const PUBLIC_BASE_URL = process.env.PUBLIC_BASE_URL || "https://price.shoogle.ir";
 const API_KEYS = (process.env.API_KEYS || "")
   .split(",")
@@ -166,16 +168,16 @@ function getCurrencyCode(name, index) {
 }
 
 async function fetchWithTimeout(url, options = {}) {
+  const { timeoutMs = 12_000, ...requestOptions } = options;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
-
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, {
-      ...options,
+      ...requestOptions,
       signal: controller.signal,
       headers: {
-        "user-agent": "ShooglePriceAPI/1.1 (+https://price.shoogle.ir)",
-        ...(options.headers || {})
+        "user-agent": "ShooglePriceAPI/1.2 (+https://mark-price.vercel.app)",
+        ...(requestOptions.headers || {})
       }
     });
   } finally {
@@ -183,36 +185,25 @@ async function fetchWithTimeout(url, options = {}) {
   }
 }
 
-async function fetchHtml(url) {
+async function fetchHtml(url, options = {}) {
   const response = await fetchWithTimeout(url, {
-    headers: {
-      "accept": "text/html,application/xhtml+xml"
-    }
+    ...options,
+    headers: {accept: "text/html,application/xhtml+xml", ...(options.headers || {})}
   });
-
-  if (!response.ok) {
-    throw new Error(`Upstream returned HTTP ${response.status}`);
-  }
-
-  return await response.text();
+  if (!response.ok) throw new Error(`Upstream returned HTTP ${response.status}`);
+  return response.text();
 }
 
-async function fetchJson(url) {
+async function fetchJson(url, options = {}) {
   const response = await fetchWithTimeout(url, {
-    headers: {
-      "accept": "application/json"
-    }
+    ...options,
+    headers: {accept: "application/json", ...(options.headers || {})}
   });
-
-  if (!response.ok) {
-    throw new Error(`Upstream returned HTTP ${response.status}`);
-  }
-
+  if (!response.ok) throw new Error(`Upstream returned HTTP ${response.status}`);
   const data = await response.json();
   if (!data || data.status !== "success") {
     throw new Error("Upstream JSON response did not report success.");
   }
-
   return data;
 }
 
@@ -362,34 +353,38 @@ function parseGold(html) {
 async function cached(key, fn) {
   const now = Date.now();
   const current = cache.get(key);
-
-  if (current && now - current.createdAt < CACHE_TTL_SECONDS * 1000) {
-    return { ...current.value, cache: "HIT" };
+  const age = current ? now - current.createdAt : Infinity;
+  if (current && age < CACHE_TTL_SECONDS * 1000) {
+    return {...current.value, cache: "HIT"};
   }
-
+  // Return a recent observation immediately while one request refreshes the
+  // per-instance cache. Serverless instances may be recycled; CDN caching is
+  // the cross-instance layer, and original observation timestamps are retained.
+  if (current && age < (CACHE_TTL_SECONDS + CACHE_STALE_SECONDS) * 1000) {
+    if (!inflight.has(key)) {
+      const refresh = Promise.resolve().then(fn)
+        .then(value => {cache.set(key, {value, createdAt: Date.now()}); return value;})
+        .catch(error => {
+          console.warn("Stale cache refresh failed:", key, error.message);
+          return current.value;
+        })
+        .finally(() => inflight.delete(key));
+      inflight.set(key, refresh);
+    }
+    return {...current.value, cache: "STALE", cache_age_seconds: Math.floor(age / 1000)};
+  }
   if (inflight.has(key)) {
     const value = await inflight.get(key);
-    return { ...value, cache: "COALESCED" };
+    if (!value) throw new Error("Cache refresh returned no data: " + key);
+    return {...value, cache: "COALESCED"};
   }
-
-  const promise = (async () => {
-    const value = await fn();
-    cache.set(key, { value, createdAt: Date.now() });
+  const promise = Promise.resolve().then(fn).then(value => {
+    cache.set(key, {value, createdAt: Date.now()});
     return value;
-  })();
-
+  });
   inflight.set(key, promise);
-
-  try {
-    const value = await promise;
-    return { ...value, cache: "MISS" };
-  } finally {
-    inflight.delete(key);
-  }
-}
-
-function arzCompatSymbol(symbol) {
-  return ARZ_COMPAT_SYMBOLS[symbol] || symbol;
+  try {return {...await promise, cache: "MISS"};}
+  finally {inflight.delete(key);}
 }
 
 function arzMultiplier(symbol) {
@@ -438,7 +433,7 @@ function normalizeArzFiat(item) {
 
 async function getArzFiats() {
   return cached("arz-fiats", async () => {
-    const payload = await fetchJson(SOURCE.arzFiats);
+    const payload = await fetchJson(SOURCE.arzFiats, {timeoutMs: 5500});
     const rawItems = Array.isArray(payload.data) ? payload.data : [];
 
     if (!rawItems.length) {
@@ -480,33 +475,21 @@ function enrichPrimaryWithArz(primaryItem, fallbackMap) {
 
 async function getCurrencies() {
   return cached("currencies", async () => {
-    let primary = null;
-    let fallback = null;
-    let primaryError = null;
-    let fallbackError = null;
-
-    try {
-      const html = await fetchHtml(SOURCE.currencies);
-      const parsed = parseCurrencies(html);
-
-      if (!parsed.items.length) {
-        throw new Error("Currency table was not found or could not be parsed.");
-      }
-
-      primary = {
-        source: SOURCE.currencies,
-        source_updated_at: parsed.source_updated_at,
-        items: parsed.items
-      };
-    } catch (error) {
-      primaryError = error;
-    }
-
-    try {
-      fallback = await getArzFiats();
-    } catch (error) {
-      fallbackError = error;
-    }
+    // Start primary and fallback together: the successful fallback no longer
+    // waits for the primary provider's network timeout.
+    const [primaryResult, fallbackResult] = await Promise.allSettled([
+      (async () => {
+        const html = await fetchHtml(SOURCE.currencies, {timeoutMs: PRIMARY_TIMEOUT_MS});
+        const parsed = parseCurrencies(html);
+        if (!parsed.items.length) throw new Error("Currency table was not found or could not be parsed.");
+        return {source: SOURCE.currencies, source_updated_at: parsed.source_updated_at, items: parsed.items};
+      })(),
+      getArzFiats()
+    ]);
+    const primary = primaryResult.status === "fulfilled" ? primaryResult.value : null;
+    const fallback = fallbackResult.status === "fulfilled" ? fallbackResult.value : null;
+    const primaryError = primaryResult.status === "rejected" ? primaryResult.reason : null;
+    const fallbackError = fallbackResult.status === "rejected" ? fallbackResult.reason : null;
 
     if (!primary && !fallback) {
       throw new Error(
@@ -553,14 +536,14 @@ async function getCurrencies() {
   });
 }
 
-async function getArzChartByAssetId(assetId, range) {
+async function getArzChartByAssetId(assetId, range, timeoutMs = 12_000) {
   if (!CHART_RANGES.has(range)) {
     throw new Error(`Unsupported chart range: ${range}`);
   }
 
   return cached(`arz-chart:${assetId}:${range}`, async () => {
     const url = `${SOURCE.arzChart}?id=${encodeURIComponent(assetId)}&range=${encodeURIComponent(range)}`;
-    const payload = await fetchJson(url);
+    const payload = await fetchJson(url, {timeoutMs});
     const rows = Array.isArray(payload.data) ? payload.data : [];
 
     return {
@@ -624,7 +607,7 @@ async function getGold() {
   return cached("gold", async () => {
     let primaryError;
     try {
-      const html = await fetchHtml(SOURCE.gold);
+      const html = await fetchHtml(SOURCE.gold, {timeoutMs: PRIMARY_TIMEOUT_MS});
       const parsed = parseGold(html);
       if (!parsed.items.length) throw new Error("Gold table was not found or could not be parsed.");
       return {
@@ -642,7 +625,7 @@ async function getGold() {
     const goldQuotes = await Promise.allSettled(GOLD_SPOT_FALLBACK_SYMBOLS.map(async symbol => {
       for (const range of ["1d", "7d"]) {
         try {
-          const chart = await getArzdigitalGoldChart(symbol, range);
+          const chart = await getArzdigitalGoldChart(symbol, range, range === "1d" ? 4000 : 2600);
           const item = observedGoldItem(symbol, chart?.data?.at(-1), "arzdigital", chart?.source);
           if (item) return item;
         } catch (error) {
@@ -660,7 +643,7 @@ async function getGold() {
       !found.has(symbol) && Boolean(GOLD_HISTORY_PROFILES[symbol]));
     if (tgjuSymbols.length) {
       const tgjuQuotes = await Promise.allSettled(tgjuSymbols.map(async symbol => {
-        const history = await getTgjuGoldHistory(symbol, "7d");
+        const history = await getTgjuGoldHistory(symbol, "7d", 2600);
         return observedGoldItem(symbol, history?.data?.at(-1), "tgju", history?.source);
       }));
       for (const result of tgjuQuotes) {
@@ -740,6 +723,21 @@ app.use(rateLimit({
 
 app.use(apiKeyMiddleware);
 
+// CDN cache for public price endpoints, without ever caching keyed responses.
+// Server-Timing allows network inspectors to distinguish application time from transport delay.
+app.use("/api/v1", (req, res, next) => {
+  const began = performance.now();
+  if (!API_KEYS.length && req.method === "GET" && /^\/(prices|currencies|gold|crypto)$/.test(req.path)) {
+    res.setHeader("Cache-Control", "public, max-age=0, s-maxage=30, stale-while-revalidate=120");
+  }
+  const originalJson = res.json.bind(res);
+  res.json = function (payload) {
+    res.setHeader("Server-Timing", `app;dur=${(performance.now() - began).toFixed(1)}`);
+    return originalJson(payload);
+  };
+  next();
+});
+
 const openapiPath = path.join(__dirname, "..", "openapi.json");
 const openapi = JSON.parse(fs.readFileSync(openapiPath, "utf8"));
 openapi.servers = [{ url: "/", description: "Current host (recommended)" }, { url: PUBLIC_BASE_URL, description: "Configured deployment" }];
@@ -748,7 +746,7 @@ app.get("/", (req, res) => {
   res.json({
     ok: true,
     name: "Shoogle Price API",
-    version: "1.2.2",
+    version: "1.2.3",
     base_url: PUBLIC_BASE_URL,
     endpoints: {
       prices: "/api/v1/prices",
@@ -1058,10 +1056,10 @@ const ARZDIGITAL_GOLD_IDS = Object.freeze({
   QUARTER_COIN_PREMIUM: {id:27489,name:"حباب ربع سکه بهار آزادی"},
   EMAMI_PREMIUM: {id:27490,name:"حباب سکه امامی"}
 });
-async function getArzdigitalGoldChart(symbol, range) {
+async function getArzdigitalGoldChart(symbol, range, timeoutMs = 12_000) {
   const asset=ARZDIGITAL_GOLD_IDS[symbol];
   if(!asset)return null;
-  const chart=await getArzChartByAssetId(asset.id,range);
+  const chart=await getArzChartByAssetId(asset.id,range,timeoutMs);
   // Muninn chart rows use [timestamp_ms, USD asset quote, IRT per USD, ...].
   // Price in toman = USD asset quote * IRT/USD. Never use the FX column alone.
   const data=chart.data.filter(p=>Number.isFinite(p.timestamp_ms)&&Number.isFinite(p.usd)&&p.usd>0&&Number.isFinite(p.toman)&&p.toman>0)
@@ -1114,11 +1112,11 @@ const GOLD_HISTORY_PROFILES = {
  GOLD_18K:"geram18", EMAMI:"sekee", BAHAR:"sekeb", HALF_COIN:"nim",
  QUARTER_COIN:"rob", GRAM_COIN:"gerami", MELTED_GOLD:"abshodeh"
 };
-async function getTgjuGoldHistory(symbol,range){
+async function getTgjuGoldHistory(symbol,range,timeoutMs=12_000){
  const profile=GOLD_HISTORY_PROFILES[symbol];
  if(!profile)return null;
  const source="https://www.tgju.org/profile/"+profile+"/history";
- const html=await fetchHtml(source);
+ const html=await fetchHtml(source,{timeoutMs});
  const $=cheerio.load(html);const entries=[];
  $("tr").each((_,tr)=>{
   const cells=$(tr).find("td").map((_,td)=>cleanText($(td).text())).get();

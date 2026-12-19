@@ -21,9 +21,12 @@ window.ShoogleAPI=(()=>{
   const failures=[];
   for(const i of [preferred,1-preferred]){
    const abort=new AbortController();
-   const timer=setTimeout(()=>abort.abort(),11000);
+   // Historical charts may require more time than small spot-price responses.
+   const slowRoute=path.includes("/history/")||path.includes("/chart")||path.startsWith("/api/v1/fiats/");
+   const timeoutMs=slowRoute?9500:(i===preferred?4300:6500);
+   const timer=setTimeout(()=>abort.abort(),timeoutMs);
    try{
-    const response=await fetch(hosts[i]+path,{cache:"no-store",mode:"cors",...options,signal:abort.signal});
+    const response=await fetch(hosts[i]+path,{cache:"default",mode:"cors",...options,signal:abort.signal});
     const contentType=response.headers.get("content-type")||"";
     if(!contentType.toLowerCase().includes("json"))throw Error("پاسخ API از نوع JSON نیست");
     if(!response.ok && response.status!==404)throw Error("HTTP "+response.status);
@@ -59,21 +62,26 @@ async function load(){
  if(busy)return;
  busy=true;$('refresh').disabled=true;$('connection').textContent="در حال بروزرسانی";
  try{
-  const entries=Object.entries(ENDPOINTS);
-  const results=await Promise.allSettled(entries.map(async ([kind,url])=>{
-   const response=await ShoogleAPI.get(url);
-   if(!response.ok)throw Error("HTTP "+response.status);
-   const payload=await response.json();
-   if(!payload.ok||!Array.isArray(payload.data))throw Error("پاسخ نامعتبر");
-   return payload.data.map(item=>normalized(item,kind));
+  const entries=Object.entries(ENDPOINTS),freshKinds=new Set(),failures={};
+  // Display each category immediately; one slow upstream must not block the others.
+  await Promise.all(entries.map(async ([kind,url])=>{
+   try{
+    const response=await ShoogleAPI.get(url);
+    if(!response.ok)throw Error("HTTP "+response.status);
+    const payload=await response.json();
+    if(!payload.ok||!Array.isArray(payload.data))throw Error("پاسخ نامعتبر");
+    snapshots[kind]=payload.data.map(item=>normalized(item,kind));
+    freshKinds.add(kind);
+    persistMarketSnapshot();lastSavedAt=new Date().toISOString();
+    items=[...snapshots.currency,...snapshots.gold,...snapshots.crypto];
+    cards();render();
+    $('connection').textContent="در حال دریافت · "+freshKinds.size+" از ۳ دسته";
+    $('live').classList.remove("off");
+   }catch(error){
+    failures[kind]=error?.message||"نامشخص";
+    console.warn("Market category unavailable:",kind,error);
+   }
   }));
-  const freshKinds=new Set(), failures={};
-  results.forEach((result,i)=>{
-   const kind=entries[i][0];
-   if(result.status==="fulfilled"){
-    snapshots[kind]=result.value;freshKinds.add(kind);
-   }else{failures[kind]=result.reason?.message||"نامشخص";console.warn("Market category unavailable:",kind,result.reason)}
-  });
   // An upstream category can fail transiently while the combined route succeeds.
   if(!freshKinds.has("currency")||!freshKinds.has("gold")){
    try{
@@ -108,7 +116,17 @@ async function load(){
   $('error').classList.add("show");
  }finally{busy=false;$('refresh').disabled=false;}
 }
-$('search').addEventListener('input',e=>{query=e.target.value.trim().toLocaleLowerCase();render()});$('filters').addEventListener('click',e=>{const b=e.target.closest('[data-filter]');if(!b)return;filter=b.dataset.filter;document.querySelectorAll('.filter').forEach(n=>n.classList.toggle('active',n===b));render()});$('rows').addEventListener('click',e=>{const b=e.target.closest('[data-star]');if(!b)return;const s=b.dataset.star;favorites.has(s)?favorites.delete(s):favorites.add(s);try{localStorage.setItem('shoogle-favorites',JSON.stringify([...favorites]))}catch{}render()});$('refresh').addEventListener('click',load);load();setInterval(load,60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()})})();
+$('search').addEventListener('input',e=>{query=e.target.value.trim().toLocaleLowerCase();render()});$('filters').addEventListener('click',e=>{const b=e.target.closest('[data-filter]');if(!b)return;filter=b.dataset.filter;document.querySelectorAll('.filter').forEach(n=>n.classList.toggle('active',n===b));render()});$('rows').addEventListener('click',e=>{const b=e.target.closest('[data-star]');if(!b)return;const s=b.dataset.star;favorites.has(s)?favorites.delete(s):favorites.add(s);try{localStorage.setItem('shoogle-favorites',JSON.stringify([...favorites]))}catch{}render()});$('refresh').addEventListener('click',load);
+// Show the last verified values immediately; they are explicitly labeled as saved, not live.
+if(lastSavedAt){
+ items=[...snapshots.currency,...snapshots.gold,...snapshots.crypto];
+ if(items.length){
+  cards();render();$('connection').textContent="آخرین اطلاعات ذخیره‌شده";
+  $('source').textContent="ذخیره‌شده در "+new Intl.DateTimeFormat("fa-IR",{timeZone:"Asia/Tehran",dateStyle:"short",timeStyle:"short"}).format(new Date(lastSavedAt));
+  $('live').classList.add("off");
+ }
+}
+load();setInterval(load,60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()})})();
 </script><script>
 (()=>{"use strict";const ROOT="/api/v1/history/",sel=document.getElementById("asset-history"),chart=document.getElementById("history-chart"),rows=document.getElementById("historical-rows"),stats=document.getElementById("history-stats"),tooltip=document.getElementById("history-tooltip");let range="7d",seq=0;const num=n=>typeof n==="number"&&Number.isFinite(n)?new Intl.NumberFormat("en-US",{maximumFractionDigits:2}).format(n):"—";const date=t=>new Intl.DateTimeFormat("fa-IR",{timeZone:"Asia/Tehran",dateStyle:"medium",timeStyle:"short"}).format(new Date(t));const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));function setStats(v){stats.innerHTML=[["آغاز بازه",v.first],["پایان بازه",v.last],["کمترین",v.min],["بیشترین",v.max]].map(([k,n])=>'<div class="history-stat"><label>'+k+'</label><strong>'+num(n)+'</strong></div>').join("")}function draw(points){const a=points.filter(p=>Number.isFinite(p.price)&&Number.isFinite(p.timestamp_ms));if(!a.length){chart.innerHTML='<div class="history-empty">داده‌ای برای این بازه موجود نیست.</div>';return}const w=1000,h=285,p=24,values=a.map(x=>x.price),min=Math.min(...values),max=Math.max(...values),span=max-min||1;const pos=(v,i)=>[p+(i/(a.length-1||1))*(w-2*p),h-p-((v-min)/span)*(h-2*p)];const coords=a.map((d,i)=>pos(d.price,i));const line=coords.map(([x,y],i)=>(i?"L":"M")+x.toFixed(2)+","+y.toFixed(2)).join(" ");const area=line+" L"+(w-p)+","+(h-p)+" L"+p+","+(h-p)+" Z";chart.innerHTML='<svg viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none" role="img" aria-label="نمودار تاریخی قیمت"><defs><linearGradient id="chartFill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#4b78ff" stop-opacity=".32"/><stop offset="1" stop-color="#4b78ff" stop-opacity="0"/></linearGradient></defs>'+[0,.25,.5,.75,1].map(f=>'<line x1="'+p+'" x2="'+(w-p)+'" y1="'+(p+f*(h-2*p))+'" y2="'+(p+f*(h-2*p))+'" stroke="#2b3340" stroke-dasharray="4 6"/>').join("")+'<path d="'+area+'" fill="url(#chartFill)"/><path d="'+line+'" stroke="#5884ff" stroke-width="3" vector-effect="non-scaling-stroke" fill="none"/><circle id="chart-dot" cx="0" cy="0" r="6" fill="#e8efff" stroke="#4b78ff" stroke-width="3" visibility="hidden"/></svg>';chart.onpointermove=e=>{const rect=chart.getBoundingClientRect(),fraction=Math.max(0,Math.min(1,(e.clientX-rect.left)/rect.width));const i=Math.min(a.length-1,Math.round(fraction*(a.length-1)));const dot=document.getElementById("chart-dot");if(dot){dot.setAttribute("cx",coords[i][0]);dot.setAttribute("cy",coords[i][1]);dot.setAttribute("visibility","visible")}tooltip.textContent=date(a[i].timestamp_ms)+" — "+num(a[i].price)+" تومان"};chart.onpointerleave=()=>{const d=document.getElementById("chart-dot");if(d)d.setAttribute("visibility","hidden")}}async function load(){const call=++seq,asset=sel.value;chart.innerHTML='<div class="history-empty">در حال دریافت نمودار...</div>';rows.innerHTML='<tr><td colspan="2" class="history-empty">در حال دریافت تاریخچه...</td></tr>';try{const res=await ShoogleAPI.get(ROOT+encodeURIComponent(asset)+"?range="+range);const data=await res.json();if(call!==seq)return;if(res.status===404&&data.error?.code==="HISTORY_UNAVAILABLE"){chart.innerHTML='<div class="history-empty">برای این دارایی در بازهٔ انتخاب‌شده هنوز تاریخچهٔ معتبری ثبت نشده است.</div>';rows.innerHTML='<tr><td colspan="2" class="history-empty">رکورد تاریخی موجود نیست</td></tr>';document.getElementById("history-price").textContent="—";document.getElementById("history-change").textContent="—";document.getElementById("history-caption").textContent=asset+" · تاریخچه موجود نیست";document.getElementById("history-source").textContent="این دارایی فعلاً دادهٔ قابل نمایش ندارد؛ قیمت لحظه‌ای آن در تابلوی قیمت‌ها در دسترس است.";setStats({});tooltip.textContent="بازهٔ دیگری را انتخاب کنید یا بعداً دوباره بررسی کنید.";return}if(!res.ok||!data.ok)throw Error(data.error?.message||"دریافت تاریخچه ناموفق بود");const a=data.data||[];document.getElementById("history-caption").textContent=data.name+" · بازهٔ "+range+" · "+num(a.length)+" نمونه";document.getElementById("history-price").textContent=num(data.summary?.last)+" "+(data.unit==="usd"?"دلار":"تومان");const delta=data.summary?.change_percent;document.getElementById("history-change").textContent=Number.isFinite(delta)?(delta>=0?"+":"")+delta.toFixed(2)+"٪ تغییر در بازه":"تغییر نامشخص";setStats(data.summary||{});draw(a);const step=Math.max(1,Math.ceil(a.length/50));const sampled=a.filter((_,i)=>i%step===0||i===a.length-1).reverse();rows.innerHTML=sampled.length?sampled.map(v=>'<tr><td>'+esc(date(v.timestamp_ms))+'</td><td class="number">'+num(v.price)+'</td></tr>').join(""):'<tr><td colspan="2" class="history-empty">اطلاعاتی موجود نیست.</td></tr>';document.getElementById("history-source").textContent="منبع: "+(data.provider||"نامشخص")+" · نمایش "+num(sampled.length)+" نمونه از "+num(a.length)+" دادهٔ واقعی"}catch(e){if(call!==seq)return;chart.innerHTML='<div class="history-empty history-error">دادهٔ تاریخی دریافت نشد: '+esc(e.message)+'</div>';rows.innerHTML='<tr><td colspan="2" class="history-empty">تاریخچه در دسترس نیست</td></tr>';document.getElementById("history-change").textContent="—"}}document.querySelector(".periods").addEventListener("click",e=>{const b=e.target.closest("[data-range]");if(!b)return;range=b.dataset.range;document.querySelectorAll(".period").forEach(x=>x.classList.toggle("on",x===b));load()});sel.addEventListener("change",load);document.getElementById("rows").addEventListener("click",e=>{if(e.target.closest("[data-star]"))return;const tr=e.target.closest("tr");if(!tr)return;const sym=tr.querySelector(".itemsub")?.textContent;if(!sym)return;if(![...sel.options].some(o=>o.value===sym)){tooltip.textContent="برای این دارایی تاریخچهٔ معتبر در Backend فعلی وجود ندارد.";return}sel.value=sym;document.getElementById("history").scrollIntoView({behavior:"smooth"});load()});async function addCurrencies(){try{const res=await ShoogleAPI.get("/api/v1/fiats");if(!res.ok)return;const json=await res.json();if(!json.ok)return;const existing=new Set([...sel.options].map(x=>x.value));for(const c of json.data||[]){const sym=String(c.symbol||"").toUpperCase();if(!/^[A-Z]{2,10}$/.test(sym)||existing.has(sym))continue;const o=document.createElement("option");o.value=sym;o.textContent=(c.fa_name||c.name||sym)+" ("+sym+")";sel.appendChild(o);existing.add(sym)}}catch{}}load();addCurrencies()})();
 </script><script>

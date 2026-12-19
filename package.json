@@ -1,6 +1,6 @@
 {
   "name": "shoogle-price-api",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "description": "JSON API for Iranian currency, gold and coin prices.",
   "type": "module",

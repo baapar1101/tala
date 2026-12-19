@@ -80,3 +80,11 @@ For the authoritative operation definitions and schemas, consult `/openapi.json`
 - It records actual source and observation timestamp, rejects nonpositive/invalid values and gold older than 72 hours, preserves prior observations, and tolerates one category being unavailable without inventing data. It fails if all categories fail.
 - Run npm test to validate source failure tolerance, archive retention, combined API partial-failure behavior, gold fallback and synchronized GitHub Pages entrypoints. GitHub Actions CI runs tests on main changes and pull requests.
 - OpenAPI uses same-origin / as the preferred server, so Swagger Try it out targets the current host whether hosted on Vercel or a private server.
+
+## Response-time optimizations
+
+- Fiat primary Alanchand and ArzDigital fallback are fetched concurrently. Primary spot source timeout defaults to 2.2 seconds (PRIMARY_TIMEOUT_MS); the ArzDigital fiat endpoint has a 5.5-second cap.
+- Gold primary has the same short timeout; ArzDigital 1d chart (4s), then 7d chart (2.6s) and TGJU (2.6s) are verified fallbacks. Do not present chart observations as executable live quotes.
+- The per-instance 60-second in-memory cache now serves a 5-minute STALE grace with best-effort refresh; preserve fetched/observed timestamps. On a serverless instance, background refresh can be suspended, so public CDN caching (s-maxage=30, stale-while-revalidate=120) provides a cross-instance layer. Never CDN-cache authenticated API responses.
+- Public market endpoints expose Server-Timing: app;dur=<milliseconds> so application and browser/network latency can be distinguished. GitHub Pages displays cached previous quotes immediately (labeled), streams price categories individually, and attempts the backup host after 4.3s for market spot calls; history retains a 9.5s host timeout.
+- The baseline and regression checks live in test/api.test.mjs and GitHub Actions Test Shoogle. Do not claim a measured latency target without production percentile evidence.
