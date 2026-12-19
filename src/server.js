@@ -387,6 +387,10 @@ async function cached(key, fn) {
   finally {inflight.delete(key);}
 }
 
+function arzCompatSymbol(symbol) {
+  return ARZ_COMPAT_SYMBOLS[symbol] || symbol;
+}
+
 function arzMultiplier(symbol) {
   return ARZ_UNIT_MULTIPLIERS[symbol] || 1;
 }
